@@ -1,0 +1,1008 @@
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  signInWithCustomToken, 
+  signInAnonymously, 
+  onAuthStateChanged 
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  collection, 
+  addDoc, 
+  query, 
+  onSnapshot, 
+  doc, 
+  setDoc, 
+  updateDoc, 
+  deleteDoc, 
+  where,
+  orderBy,
+  serverTimestamp
+} from 'firebase/firestore';
+import { 
+  BookOpen, Search, Play, Shield, Users, LogOut, PlusCircle, 
+  LayoutDashboard, Video, Lock, User, Filter, AlertTriangle, 
+  CheckCircle, Trash2, Home, UserPlus, Clock, Key, List, 
+  FileVideo, MessageSquare, Send, Award, BarChart3, ChevronLeft,
+  Menu, X, Youtube
+} from 'lucide-react';
+
+// --- تهيئة Firebase ---
+const firebaseConfig = JSON.parse(__firebase_config || '{}');
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+const ADMIN_SECRET_KEY = "123456";
+
+// --- المكون الرئيسي ---
+export default function EduProPlatform() {
+  const [user, setUser] = useState(null);
+  const [userProfile, setUserProfile] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [currentView, setCurrentView] = useState('landing'); 
+  const [selectedCourse, setSelectedCourse] = useState(null);
+  const [notification, setNotification] = useState(null);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+
+  // إعداد المصادقة
+  useEffect(() => {
+    let unsubscribeProfile = null;
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (error) {
+        console.error("Auth Error:", error);
+        setAuthLoading(false);
+      }
+    };
+    initAuth();
+
+    const unsubscribeAuth = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      if (currentUser) {
+        const profileRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'profile', 'info');
+        unsubscribeProfile = onSnapshot(profileRef, (docSnap) => {
+          if (docSnap.exists()) {
+            const data = docSnap.data();
+            setUserProfile(data);
+            // توجيه تلقائي عند الدخول
+            if (currentView === 'login' || currentView === 'landing') {
+                 if (data.status === 'active') setCurrentView('dashboard_home');
+            }
+          }
+          setAuthLoading(false);
+        });
+      } else {
+        setAuthLoading(false);
+      }
+    });
+
+    return () => {
+      unsubscribeAuth();
+      if (unsubscribeProfile) unsubscribeProfile();
+    };
+  }, []);
+
+  const showNotification = (msg, type = 'success') => {
+    setNotification({ msg, type });
+    setTimeout(() => setNotification(null), 4000);
+  };
+
+  const handleRegister = async (role, name, secretKey = '') => {
+    if (!user) return;
+    if (role === 'admin' && secretKey !== ADMIN_SECRET_KEY) {
+      return showNotification('كود المسؤول غير صحيح', 'error');
+    }
+
+    try {
+      const initialStatus = role === 'admin' ? 'active' : 'pending';
+      const userData = {
+        uid: user.uid,
+        name: name,
+        email: `${user.uid.substring(0,6)}@edu.pro`,
+        role,
+        status: initialStatus,
+        joinedAt: new Date().toISOString(),
+        subscriptions: {} // Object: { courseId: { progress: 0, completed: [] } }
+      };
+
+      await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'profile', 'info'), userData, {merge:true});
+      await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'all_users', user.uid), userData, {merge:true});
+      
+      if (initialStatus === 'active') {
+        setCurrentView('dashboard_home');
+        showNotification(`أهلاً بك يا ${name}`);
+      } else {
+        showNotification('تم التسجيل. بانتظار تفعيل الحساب.', 'warning');
+      }
+    } catch (e) { showNotification('حدث خطأ', 'error'); }
+  };
+
+  const handleLogout = () => {
+    if(confirm('تأكيد الخروج؟')) window.location.reload();
+  };
+
+  if (authLoading) return <div className="flex h-screen items-center justify-center text-blue-600"><div className="h-10 w-10 animate-spin rounded-full border-4 border-current border-t-transparent"/></div>;
+
+  // إذا لم يسجل الدخول أو في صفحة الهبوط
+  if (!userProfile || currentView === 'landing' || currentView === 'login') {
+    return <LandingPage 
+      currentView={currentView} 
+      setCurrentView={setCurrentView} 
+      onLogin={handleRegister} 
+      userProfile={userProfile}
+      notification={notification}
+    />;
+  }
+
+  // إذا كان الحساب معلقاً
+  if (userProfile.status !== 'active') {
+    return (
+      <div className="flex h-screen flex-col items-center justify-center bg-gray-50 p-6 text-center">
+        <Clock size={64} className="mb-4 text-orange-500 animate-pulse" />
+        <h2 className="text-2xl font-bold text-gray-800">الحساب قيد المراجعة</h2>
+        <p className="mt-2 text-gray-600">أهلاً {userProfile.name}. يرجى انتظار تفعيل حسابك من قبل الإدارة أو المعلم.</p>
+        <button onClick={() => window.location.reload()} className="mt-6 rounded-lg bg-blue-600 px-6 py-2 text-white">تحديث الحالة</button>
+      </div>
+    );
+  }
+
+  // الواجهة الرئيسية (Dashboard Layout)
+  return (
+    <div dir="rtl" className="flex h-screen bg-gray-50 font-sans text-gray-800 overflow-hidden">
+      {/* التنبيهات */}
+      {notification && (
+        <div className={`fixed left-8 bottom-8 z-[100] flex items-center gap-3 rounded-lg px-6 py-4 shadow-2xl transition-all animate-in slide-in-from-bottom-5 ${
+          notification.type === 'error' ? 'bg-red-600 text-white' : 
+          notification.type === 'warning' ? 'bg-amber-500 text-white' :
+          'bg-emerald-600 text-white'
+        }`}>
+          {notification.type === 'error' ? <AlertTriangle size={20}/> : <CheckCircle size={20}/>}
+          <span className="font-bold">{notification.msg}</span>
+        </div>
+      )}
+
+      {/* القائمة الجانبية */}
+      <Sidebar 
+        user={userProfile} 
+        currentView={currentView} 
+        setView={setCurrentView} 
+        isOpen={sidebarOpen}
+        onLogout={handleLogout}
+      />
+
+      {/* المحتوى الرئيسي */}
+      <div className="flex-1 flex flex-col h-full overflow-hidden transition-all">
+        {/* الشريط العلوي */}
+        <header className="h-16 bg-white border-b flex items-center justify-between px-6 shadow-sm z-10">
+          <button onClick={() => setSidebarOpen(!sidebarOpen)} className="p-2 hover:bg-gray-100 rounded-lg lg:hidden">
+            <Menu size={24}/>
+          </button>
+          <div className="flex items-center gap-2 text-gray-700">
+            <span className="text-sm font-bold hidden sm:block">مرحباً، {userProfile.name}</span>
+            <div className="h-8 w-8 rounded-full bg-blue-100 flex items-center justify-center text-blue-700 font-bold border border-blue-200">
+              {userProfile.name[0]}
+            </div>
+          </div>
+        </header>
+
+        {/* منطقة العمل */}
+        <main className="flex-1 overflow-y-auto p-4 md:p-8 relative">
+          {currentView === 'dashboard_home' && <DashboardHome user={userProfile} setView={setCurrentView} setSelectedCourse={setSelectedCourse} />}
+          {currentView === 'all_courses' && <CourseCatalog user={userProfile} setView={setCurrentView} setSelectedCourse={setSelectedCourse} />}
+          {currentView === 'my_learning' && <MyLearning user={user} userProfile={userProfile} setView={setCurrentView} setSelectedCourse={setSelectedCourse} />}
+          {currentView === 'manage_courses' && <ManageCourses user={user} userProfile={userProfile} showNotification={showNotification} />}
+          {currentView === 'manage_users' && <ManageUsers currentUser={user} currentRole={userProfile.role} showNotification={showNotification} />}
+          {currentView === 'course_player' && selectedCourse && (
+            <CoursePlayer 
+              user={user} 
+              userProfile={userProfile} 
+              course={selectedCourse} 
+              setView={setCurrentView} 
+              showNotification={showNotification} 
+            />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+// -----------------------------------------------------------------------------
+// مكونات الصفحات (Page Components)
+// -----------------------------------------------------------------------------
+
+// 1. صفحة الهبوط وتسجيل الدخول
+function LandingPage({ currentView, setCurrentView, onLogin, notification }) {
+  const [formData, setFormData] = useState({ name: '', role: 'student', secret: '' });
+
+  return (
+    <div dir="rtl" className="min-h-screen bg-white text-gray-800 font-sans">
+      {/* Navbar */}
+      <nav className="flex items-center justify-between px-6 py-4 md:px-12 border-b">
+        <div className="flex items-center gap-2 text-blue-700 text-2xl font-black">
+          <BookOpen className="fill-current" /> EduPro
+        </div>
+        <button 
+          onClick={() => setCurrentView('login')}
+          className="rounded-full bg-blue-600 px-6 py-2 text-sm font-bold text-white transition hover:bg-blue-700"
+        >
+          دخول / تسجيل
+        </button>
+      </nav>
+
+      {/* Hero */}
+      {currentView === 'landing' ? (
+        <div className="container mx-auto flex flex-col-reverse items-center gap-12 px-6 py-16 md:flex-row md:py-24">
+          <div className="flex-1 space-y-6 text-center md:text-right">
+            <h1 className="text-4xl font-extrabold leading-tight text-slate-900 md:text-6xl">
+              تعلم بلا حدود، <br/>
+              <span className="text-blue-600">بأمان واحترافية</span>
+            </h1>
+            <p className="text-lg text-gray-500 md:text-xl">
+              منصة تعليمية متكاملة تدعم الفيديوهات المحمية، الاختبارات، والمتابعة الدقيقة. 
+              مثالية للمدارس والمراكز التعليمية.
+            </p>
+            <div className="flex justify-center gap-4 md:justify-start">
+              <button onClick={() => setCurrentView('login')} className="rounded-xl bg-blue-600 px-8 py-4 font-bold text-white shadow-lg transition hover:-translate-y-1 hover:bg-blue-700">
+                ابدأ رحلتك الآن
+              </button>
+              <button className="rounded-xl border-2 border-gray-200 px-8 py-4 font-bold text-gray-600 transition hover:border-blue-600 hover:text-blue-600">
+                استكشف الكورسات
+              </button>
+            </div>
+          </div>
+          <div className="flex-1">
+             {/* Abstract Graphic */}
+             <div className="relative aspect-square w-full max-w-md mx-auto bg-gradient-to-tr from-blue-100 to-indigo-50 rounded-full flex items-center justify-center shadow-inner">
+               <div className="absolute inset-4 bg-white rounded-full shadow-lg flex items-center justify-center">
+                 <Video size={80} className="text-blue-600 opacity-80" />
+               </div>
+               <div className="absolute -right-4 top-1/2 bg-white p-4 rounded-xl shadow-xl flex items-center gap-3 animate-bounce">
+                 <Shield className="text-green-500"/> <span className="font-bold text-sm">حماية 100%</span>
+               </div>
+               <div className="absolute -left-4 bottom-1/4 bg-white p-4 rounded-xl shadow-xl flex items-center gap-3 animate-pulse">
+                 <Users className="text-purple-500"/> <span className="font-bold text-sm">+500 طالب</span>
+               </div>
+             </div>
+          </div>
+        </div>
+      ) : (
+        <div className="flex min-h-[calc(100vh-80px)] items-center justify-center bg-gray-50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-8 shadow-2xl">
+            <h2 className="mb-2 text-2xl font-bold text-center text-gray-800">تسجيل الدخول</h2>
+            <p className="mb-6 text-center text-sm text-gray-500">قم بإنشاء حساب جديد أو الدخول لحسابك</p>
+            
+            <div className="space-y-4">
+              <div>
+                <label className="mb-1 block text-sm font-bold text-gray-700">الاسم الكامل</label>
+                <input 
+                  className="w-full rounded-lg border bg-gray-50 p-3 outline-none focus:border-blue-500 focus:bg-white"
+                  placeholder="أحمد محمد"
+                  value={formData.name}
+                  onChange={e => setFormData({...formData, name: e.target.value})}
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-bold text-gray-700">نوع الحساب</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {['student', 'teacher', 'admin'].map(r => (
+                    <button 
+                      key={r}
+                      onClick={() => setFormData({...formData, role: r})}
+                      className={`rounded-lg border py-2 text-sm font-bold transition ${
+                        formData.role === r ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-gray-200 text-gray-500 hover:bg-gray-50'
+                      }`}
+                    >
+                      {r === 'student' ? 'طالب' : r === 'teacher' ? 'معلم' : 'مسؤول'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {formData.role === 'admin' && (
+                <div className="animate-in fade-in slide-in-from-top-2">
+                  <label className="mb-1 block text-sm font-bold text-red-600">كود المسؤول</label>
+                  <input 
+                    type="password"
+                    className="w-full rounded-lg border border-red-200 bg-red-50 p-3 text-red-800 outline-none focus:border-red-500"
+                    placeholder="******"
+                    value={formData.secret}
+                    onChange={e => setFormData({...formData, secret: e.target.value})}
+                  />
+                </div>
+              )}
+
+              <button 
+                onClick={() => onLogin(formData.role, formData.name, formData.secret)}
+                className="mt-4 w-full rounded-xl bg-blue-600 py-3 font-bold text-white shadow-lg transition hover:bg-blue-700 hover:shadow-xl"
+              >
+                دخول للنظام
+              </button>
+              
+              <button onClick={() => setCurrentView('landing')} className="w-full text-center text-sm text-gray-400 hover:text-gray-600">عودة للرئيسية</button>
+            </div>
+            {notification && <div className="mt-4 p-2 bg-yellow-50 text-yellow-700 text-center text-sm rounded">{notification.msg}</div>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// 2. القائمة الجانبية (Sidebar)
+function Sidebar({ user, currentView, setView, isOpen, onLogout }) {
+  const menuItems = [
+    { id: 'dashboard_home', label: 'الرئيسية', icon: LayoutDashboard, roles: ['student', 'teacher', 'admin'] },
+    { id: 'all_courses', label: 'تصفح الكورسات', icon: Search, roles: ['student', 'teacher', 'admin'] },
+    { id: 'my_learning', label: 'تعلمي', icon: BookOpen, roles: ['student'] },
+    { id: 'manage_courses', label: 'إدارة الكورسات', icon: Video, roles: ['teacher', 'admin'] },
+    { id: 'manage_users', label: 'المستخدمين', icon: Users, roles: ['teacher', 'admin'] },
+  ];
+
+  return (
+    <aside className={`bg-slate-900 text-white transition-all duration-300 ${isOpen ? 'w-64' : 'w-0 lg:w-20'} flex flex-col z-20 absolute h-full lg:static`}>
+      <div className="h-16 flex items-center justify-center border-b border-slate-800">
+        <BookOpen className="text-blue-500 mr-2" />
+        <span className={`font-bold text-xl ${!isOpen && 'lg:hidden'}`}>EduPro</span>
+      </div>
+
+      <div className="flex-1 py-6 space-y-2 overflow-y-auto px-2">
+        {menuItems.filter(item => item.roles.includes(user.role)).map(item => (
+          <button
+            key={item.id}
+            onClick={() => setView(item.id)}
+            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${
+              currentView === item.id 
+                ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/50' 
+                : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <item.icon size={20} />
+            <span className={`font-medium ${!isOpen && 'lg:hidden'}`}>{item.label}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="p-4 border-t border-slate-800">
+        <button onClick={onLogout} className="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-red-400 hover:bg-red-900/20 transition">
+          <LogOut size={20} />
+          <span className={`font-medium ${!isOpen && 'lg:hidden'}`}>خروج</span>
+        </button>
+      </div>
+    </aside>
+  );
+}
+
+// 3. الصفحة الرئيسية للوحة التحكم
+function DashboardHome({ user, setView, setSelectedCourse }) {
+  const [stats, setStats] = useState({ active: 0, completed: 0, totalHours: 0 });
+
+  useEffect(() => {
+    // محاكاة إحصائيات
+    setStats({ active: 3, completed: 1, totalHours: 12 });
+  }, []);
+
+  return (
+    <div className="space-y-8">
+      <div className="flex flex-col md:flex-row justify-between items-end gap-4">
+        <div>
+           <h1 className="text-2xl font-bold text-gray-800">صباح الخير، {user.name} 👋</h1>
+           <p className="text-gray-500">إليك ملخص نشاطك التعليمي اليوم</p>
+        </div>
+        {user.role === 'teacher' && (
+          <button onClick={() => setView('manage_courses')} className="flex items-center gap-2 bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 transition">
+            <PlusCircle size={18} /> إنشاء كورس جديد
+          </button>
+        )}
+      </div>
+
+      {/* Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <StatCard icon={BookOpen} label="كورسات نشطة" value={stats.active} color="bg-blue-500" />
+        <StatCard icon={Award} label="شهادات منجزة" value={stats.completed} color="bg-emerald-500" />
+        <StatCard icon={Clock} label="ساعات تعلم" value={stats.totalHours + 'h'} color="bg-purple-500" />
+      </div>
+
+      {/* Recent Activity / Recommended */}
+      <div className="grid lg:grid-cols-2 gap-8">
+        <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
+          <h3 className="font-bold text-lg mb-4 text-gray-800">نشاط حديث</h3>
+          <div className="space-y-4">
+            {[1,2].map(i => (
+              <div key={i} className="flex items-center gap-4 p-3 rounded-xl bg-gray-50 border border-gray-100">
+                <div className="h-10 w-10 rounded-full bg-blue-100 flex items-center justify-center text-blue-600">
+                  <Play size={18} fill="currentColor" />
+                </div>
+                <div>
+                  <h4 className="font-bold text-sm">تم مشاهدة درس "مقدمة في البرمجة"</h4>
+                  <p className="text-xs text-gray-500">منذ ساعتين</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+        
+        <div className="bg-gradient-to-br from-indigo-600 to-blue-700 p-6 rounded-2xl shadow-lg text-white relative overflow-hidden">
+          <div className="relative z-10">
+            <h3 className="font-bold text-xl mb-2">تعلم مهارة جديدة اليوم</h3>
+            <p className="text-blue-100 mb-6 text-sm max-w-xs">تصفح مئات الكورسات المضافة حديثاً في مجالات العلوم والتكنولوجيا.</p>
+            <button onClick={() => setView('all_courses')} className="bg-white text-blue-700 px-6 py-2 rounded-lg font-bold text-sm hover:bg-blue-50 transition">
+              استكشف المكتبة
+            </button>
+          </div>
+          <BookOpen className="absolute -bottom-4 -left-4 text-white opacity-10" size={150} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function StatCard({ icon: Icon, label, value, color }) {
+  return (
+    <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100 flex items-center gap-4">
+      <div className={`h-12 w-12 rounded-xl flex items-center justify-center text-white ${color} shadow-lg shadow-gray-200`}>
+        <Icon size={24} />
+      </div>
+      <div>
+        <p className="text-gray-500 text-sm font-medium">{label}</p>
+        <p className="text-2xl font-bold text-gray-800">{value}</p>
+      </div>
+    </div>
+  );
+}
+
+// 4. تصفح الكورسات
+function CourseCatalog({ user, setView, setSelectedCourse }) {
+  const [courses, setCourses] = useState([]);
+  const [filter, setFilter] = useState('');
+
+  useEffect(() => {
+    const unsub = onSnapshot(query(collection(db, 'artifacts', appId, 'public', 'data', 'courses')), (snap) => {
+      setCourses(snap.docs.map(d => ({id:d.id, ...d.data()})));
+    });
+    return () => unsub();
+  }, []);
+
+  const filtered = courses.filter(c => c.title.toLowerCase().includes(filter.toLowerCase()));
+
+  return (
+    <div className="space-y-6">
+      <div className="flex justify-between items-center">
+        <h2 className="text-2xl font-bold text-gray-800">مكتبة الكورسات</h2>
+        <div className="relative">
+          <Search className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
+          <input 
+            className="pl-4 pr-10 py-2 rounded-full border bg-white focus:border-blue-500 outline-none w-64"
+            placeholder="بحث..."
+            onChange={e => setFilter(e.target.value)}
+          />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+        {filtered.map(course => (
+          <div 
+            key={course.id} 
+            onClick={() => { setSelectedCourse(course); setView('course_player'); }}
+            className="group bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden cursor-pointer hover:shadow-xl hover:-translate-y-1 transition-all duration-300"
+          >
+            <div className="h-40 bg-gray-100 relative overflow-hidden">
+               <div className="absolute inset-0 flex items-center justify-center bg-gray-200">
+                  <Play size={40} className="text-gray-400 group-hover:text-blue-600 transition" />
+               </div>
+               <div className="absolute top-3 left-3 bg-white/90 backdrop-blur px-2 py-1 rounded text-xs font-bold shadow-sm">
+                 {course.lessons?.length || 0} درس
+               </div>
+            </div>
+            <div className="p-4">
+               <div className="flex justify-between items-start mb-2">
+                 <span className="text-[10px] uppercase font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full">{course.category}</span>
+               </div>
+               <h3 className="font-bold text-gray-800 mb-1 line-clamp-1">{course.title}</h3>
+               <p className="text-xs text-gray-500 mb-4 line-clamp-2">{course.description}</p>
+               
+               <div className="flex items-center justify-between pt-3 border-t border-gray-50">
+                 <div className="flex items-center gap-1 text-xs text-gray-500">
+                   <User size={12}/> {course.instructorName}
+                 </div>
+                 {user.subscriptions && user.subscriptions[course.id] ? (
+                   <span className="flex items-center gap-1 text-xs font-bold text-green-600"><CheckCircle size={12}/> مشترك</span>
+                 ) : (
+                   <span className="text-xs font-bold text-blue-600 group-hover:underline">عرض التفاصيل</span>
+                 )}
+               </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// 5. تعلمي (My Learning)
+function MyLearning({ user, userProfile, setView, setSelectedCourse }) {
+  const [myCourses, setMyCourses] = useState([]);
+
+  useEffect(() => {
+    if (!userProfile.subscriptions) return;
+    const subIds = Object.keys(userProfile.subscriptions);
+    if (subIds.length === 0) return;
+
+    // في الواقع نستخدم where 'in' لكن هنا محاكاة
+    const unsub = onSnapshot(query(collection(db, 'artifacts', appId, 'public', 'data', 'courses')), (snap) => {
+      const all = snap.docs.map(d => ({id:d.id, ...d.data()}));
+      const mine = all.filter(c => subIds.includes(c.id)).map(c => ({
+        ...c,
+        progress: userProfile.subscriptions[c.id].progress || 0
+      }));
+      setMyCourses(mine);
+    });
+    return () => unsub();
+  }, [userProfile]);
+
+  return (
+    <div className="space-y-6">
+      <h2 className="text-2xl font-bold text-gray-800">كورساتي</h2>
+      {myCourses.length === 0 ? (
+        <div className="text-center py-20 bg-white rounded-2xl border border-dashed border-gray-300">
+          <BookOpen className="mx-auto text-gray-300 mb-4" size={48} />
+          <p className="text-gray-500">لم تشترك في أي كورس بعد.</p>
+          <button onClick={() => setView('all_courses')} className="mt-4 text-blue-600 font-bold hover:underline">تصفح الكورسات</button>
+        </div>
+      ) : (
+        <div className="grid gap-6 md:grid-cols-2">
+          {myCourses.map(course => (
+            <div key={course.id} className="bg-white p-4 rounded-2xl shadow-sm border flex gap-4 hover:shadow-md transition">
+              <div className="w-32 h-24 bg-gray-100 rounded-xl flex-shrink-0 flex items-center justify-center">
+                <Play className="text-gray-400" />
+              </div>
+              <div className="flex-1 flex flex-col justify-between">
+                <div>
+                  <h3 className="font-bold text-gray-800 line-clamp-1">{course.title}</h3>
+                  <p className="text-xs text-gray-500 mt-1">بواسطة: {course.instructorName}</p>
+                </div>
+                <div>
+                   <div className="flex justify-between text-xs mb-1">
+                     <span className="text-gray-500">التقدم</span>
+                     <span className="font-bold">{course.progress}%</span>
+                   </div>
+                   <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
+                     <div className="h-full bg-green-500 rounded-full" style={{width: `${course.progress}%`}}></div>
+                   </div>
+                   <button 
+                     onClick={() => { setSelectedCourse(course); setView('course_player'); }}
+                     className="mt-3 w-full bg-blue-600 text-white text-xs py-2 rounded-lg font-bold hover:bg-blue-700"
+                   >
+                     متابعة التعلم
+                   </button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// 6. إدارة الكورسات (للمعلمين)
+function ManageCourses({ user, userProfile, showNotification }) {
+  const [courses, setCourses] = useState([]);
+  const [isOpen, setIsOpen] = useState(false); // Modal state
+  const [form, setForm] = useState({ title: '', desc: '', category: 'tech', lessons: [] });
+
+  useEffect(() => {
+    // الأدمن يرى الكل، المعلم يرى حقته
+    let q = query(collection(db, 'artifacts', appId, 'public', 'data', 'courses'));
+    if (userProfile.role === 'teacher') {
+      q = query(collection(db, 'artifacts', appId, 'public', 'data', 'courses'), where('instructorId', '==', user.uid));
+    }
+    const unsub = onSnapshot(q, (s) => setCourses(s.docs.map(d => ({id:d.id, ...d.data()}))));
+    return () => unsub();
+  }, [user]);
+
+  const saveCourse = async () => {
+    if (!form.title) return;
+    try {
+      await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'courses'), {
+        ...form,
+        instructorId: user.uid,
+        instructorName: userProfile.name,
+        createdAt: new Date().toISOString(),
+        studentsCount: 0
+      });
+      setIsOpen(false);
+      setForm({ title: '', desc: '', category: 'tech', lessons: [] });
+      showNotification('تم نشر الكورس بنجاح');
+    } catch(e) { showNotification('خطأ', 'error'); }
+  };
+
+  const addLesson = () => setForm({...form, lessons: [...form.lessons, {title: '', url: '', type: 'video'}]});
+  
+  const updateLesson = (idx, field, val) => {
+    const l = [...form.lessons];
+    l[idx][field] = val;
+    setForm({...form, lessons: l});
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex justify-between items-center">
+        <h2 className="text-2xl font-bold text-gray-800">إدارة المحتوى</h2>
+        <button onClick={() => setIsOpen(true)} className="bg-blue-600 text-white px-4 py-2 rounded-lg font-bold flex items-center gap-2 hover:bg-blue-700">
+          <PlusCircle size={18} /> كورس جديد
+        </button>
+      </div>
+
+      <div className="bg-white rounded-2xl shadow-sm border overflow-hidden">
+        <table className="w-full text-right text-sm">
+          <thead className="bg-gray-50 text-gray-500 border-b">
+            <tr>
+              <th className="p-4">اسم الكورس</th>
+              <th className="p-4">القسم</th>
+              <th className="p-4">الدروس</th>
+              <th className="p-4">تحكم</th>
+            </tr>
+          </thead>
+          <tbody>
+            {courses.map(c => (
+              <tr key={c.id} className="border-b last:border-0 hover:bg-gray-50">
+                <td className="p-4 font-bold">{c.title}</td>
+                <td className="p-4"><span className="bg-gray-100 px-2 py-1 rounded text-xs">{c.category}</span></td>
+                <td className="p-4">{c.lessons?.length || 0}</td>
+                <td className="p-4">
+                  <button onClick={async() => { if(confirm('حذف؟')) await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'courses', c.id)) }} className="text-red-500 hover:bg-red-50 p-2 rounded">
+                    <Trash2 size={16} />
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {courses.length === 0 && <p className="p-8 text-center text-gray-400">لا يوجد كورسات.</p>}
+      </div>
+
+      {/* Modal - محاكاة بمربع ثابت */}
+      {isOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="p-6 border-b flex justify-between items-center sticky top-0 bg-white z-10">
+              <h3 className="text-xl font-bold">إضافة كورس جديد</h3>
+              <button onClick={() => setIsOpen(false)}><X/></button>
+            </div>
+            <div className="p-6 space-y-4">
+              <input placeholder="عنوان الكورس" className="w-full border p-3 rounded-xl" value={form.title} onChange={e => setForm({...form, title: e.target.value})} />
+              <textarea placeholder="وصف الكورس" className="w-full border p-3 rounded-xl" rows="3" value={form.desc} onChange={e => setForm({...form, desc: e.target.value})} />
+              <select className="w-full border p-3 rounded-xl" value={form.category} onChange={e => setForm({...form, category: e.target.value})}>
+                <option value="tech">تكنولوجيا</option>
+                <option value="business">أعمال</option>
+                <option value="art">فنون</option>
+              </select>
+              
+              <div className="border-t pt-4">
+                <div className="flex justify-between items-center mb-4">
+                  <h4 className="font-bold text-gray-700">محتوى الكورس</h4>
+                  <button type="button" onClick={addLesson} className="text-sm text-blue-600 font-bold hover:bg-blue-50 px-3 py-1 rounded">+ درس</button>
+                </div>
+                <div className="space-y-3">
+                  {form.lessons.map((l, i) => (
+                    <div key={i} className="flex gap-2 bg-gray-50 p-3 rounded-xl border border-gray-200">
+                      <span className="font-bold text-gray-400 mt-2">{i+1}</span>
+                      <div className="flex-1 space-y-2">
+                        <input placeholder="عنوان الدرس" className="w-full text-sm border p-2 rounded" value={l.title} onChange={e => updateLesson(i, 'title', e.target.value)} />
+                        <div className="relative">
+                          <input placeholder="رابط يوتيوب أو فيديو" className="w-full text-sm border p-2 pl-8 rounded text-gray-600" value={l.url} onChange={e => updateLesson(i, 'url', e.target.value)} />
+                          <Youtube size={14} className="absolute left-2 top-3 text-red-500" />
+                        </div>
+                      </div>
+                      <button onClick={() => {const newL=[...form.lessons]; newL.splice(i,1); setForm({...form, lessons:newL})}} className="text-red-400 hover:text-red-600"><Trash2 size={16}/></button>
+                    </div>
+                  ))}
+                  {form.lessons.length === 0 && <p className="text-center text-sm text-gray-400 py-4 bg-gray-50 rounded-xl border border-dashed">أضف دروساً للكورس</p>}
+                </div>
+              </div>
+            </div>
+            <div className="p-6 border-t bg-gray-50 flex justify-end gap-2">
+               <button onClick={() => setIsOpen(false)} className="px-4 py-2 rounded-lg text-gray-600 font-bold hover:bg-gray-200">إلغاء</button>
+               <button onClick={saveCourse} className="px-6 py-2 rounded-lg bg-blue-600 text-white font-bold hover:bg-blue-700">حفظ ونشر</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// 7. إدارة المستخدمين (Admin/Teacher)
+function ManageUsers({ currentUser, currentRole, showNotification }) {
+  const [users, setUsers] = useState([]);
+
+  useEffect(() => {
+    const unsub = onSnapshot(query(collection(db, 'artifacts', appId, 'public', 'data', 'all_users')), (s) => {
+      let d = s.docs.map(x => ({id:x.id, ...x.data()}));
+      if (currentRole === 'teacher') d = d.filter(u => u.role === 'student');
+      setUsers(d.sort((a,b) => (a.status === 'pending' ? -1 : 1)));
+    });
+    return () => unsub();
+  }, [currentRole]);
+
+  const toggleStatus = async (u) => {
+    const newS = u.status === 'active' ? 'blocked' : 'active';
+    await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'all_users', u.id), { status: newS });
+    await updateDoc(doc(db, 'artifacts', appId, 'users', u.id, 'profile', 'info'), { status: newS });
+    showNotification('تم تحديث الحالة');
+  };
+
+  return (
+    <div className="space-y-6">
+       <h2 className="text-2xl font-bold text-gray-800">إدارة المستخدمين</h2>
+       <div className="bg-white rounded-2xl shadow-sm border overflow-hidden">
+         <table className="w-full text-right text-sm">
+           <thead className="bg-gray-50 border-b">
+             <tr><th className="p-4">الاسم</th><th className="p-4">الدور</th><th className="p-4">الحالة</th><th className="p-4">تحكم</th></tr>
+           </thead>
+           <tbody>
+             {users.map(u => (
+               <tr key={u.id} className="border-b last:border-0">
+                 <td className="p-4 font-bold">{u.name}</td>
+                 <td className="p-4">{u.role}</td>
+                 <td className="p-4">
+                   <span className={`px-2 py-1 rounded text-xs font-bold ${u.status === 'active' ? 'bg-green-100 text-green-700' : u.status === 'pending' ? 'bg-orange-100 text-orange-700' : 'bg-red-100 text-red-700'}`}>
+                     {u.status === 'active' ? 'نشط' : u.status === 'pending' ? 'انتظار' : 'محظور'}
+                   </span>
+                 </td>
+                 <td className="p-4">
+                   {u.id !== currentUser.uid && (
+                     <button onClick={() => toggleStatus(u)} className={`px-3 py-1 rounded text-xs font-bold text-white ${u.status === 'active' ? 'bg-red-500 hover:bg-red-600' : 'bg-green-600 hover:bg-green-700'}`}>
+                       {u.status === 'active' ? 'حظر' : 'تفعيل'}
+                     </button>
+                   )}
+                 </td>
+               </tr>
+             ))}
+           </tbody>
+         </table>
+       </div>
+    </div>
+  );
+}
+
+// 8. مشغل الكورس المتطور (Course Player Pro)
+function CoursePlayer({ user, userProfile, course, setView, showNotification }) {
+  const [activeLesson, setActiveLesson] = useState(course.lessons?.[0] || null);
+  const [comments, setComments] = useState([]);
+  const [newComment, setNewComment] = useState('');
+  
+  // التحقق من الاشتراك
+  const isSubscribed = userProfile.role === 'admin' || 
+                       userProfile.role === 'teacher' || 
+                       (userProfile.subscriptions && userProfile.subscriptions[course.id]);
+
+  // جلب التعليقات
+  useEffect(() => {
+    // محاكاة تعليقات لكل كورس (نستخدم مجموعة عامة مع تصفية)
+    const q = query(collection(db, 'artifacts', appId, 'public', 'data', 'comments'), where('courseId', '==', course.id), orderBy('createdAt', 'desc'));
+    const unsub = onSnapshot(q, (s) => setComments(s.docs.map(d => ({id:d.id, ...d.data()}))));
+    return () => unsub();
+  }, [course.id]);
+
+  const handleSubscribe = async () => {
+    const subData = { ...userProfile.subscriptions, [course.id]: { progress: 0, completed: [] } };
+    await updateDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'profile', 'info'), { subscriptions: subData });
+    showNotification('تم الاشتراك بنجاح! استمتع بالتعلم.');
+  };
+
+  const handleComment = async () => {
+    if (!newComment.trim()) return;
+    await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'comments'), {
+      courseId: course.id,
+      text: newComment,
+      userName: userProfile.name,
+      userId: user.uid,
+      createdAt: new Date().toISOString()
+    });
+    setNewComment('');
+  };
+
+  const markCompleted = async () => {
+    if (!activeLesson || !userProfile.subscriptions?.[course.id]) return;
+    const sub = userProfile.subscriptions[course.id];
+    const completed = sub.completed || [];
+    if (!completed.includes(activeLesson.title)) {
+      const newCompleted = [...completed, activeLesson.title];
+      const progress = Math.round((newCompleted.length / course.lessons.length) * 100);
+      const newSubs = { ...userProfile.subscriptions, [course.id]: { completed: newCompleted, progress } };
+      await updateDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'profile', 'info'), { subscriptions: newSubs });
+      showNotification('أحسنت! تم إكمال الدرس.');
+    }
+  };
+
+  return (
+    <div className="flex flex-col h-[calc(100vh-100px)]">
+      {/* Header */}
+      <div className="mb-4 flex items-center justify-between">
+        <button onClick={() => setView('all_courses')} className="flex items-center gap-2 text-gray-500 hover:text-blue-600 font-bold text-sm">
+          <ChevronLeft size={16}/> العودة
+        </button>
+        <h1 className="text-xl font-bold text-gray-800">{course.title}</h1>
+      </div>
+
+      <div className="flex-1 flex flex-col lg:flex-row gap-6 overflow-hidden">
+        {/* Main Content (Video & Discussion) */}
+        <div className="flex-1 flex flex-col overflow-y-auto">
+          {/* Player */}
+          <div className="bg-black rounded-2xl overflow-hidden aspect-video relative shadow-lg">
+            {isSubscribed && activeLesson ? (
+              <SecurePlayer user={userProfile} url={activeLesson.url} title={activeLesson.title} onComplete={markCompleted} />
+            ) : (
+              <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-900 text-white p-6 text-center">
+                <Lock size={48} className="mb-4 text-blue-400 opacity-80" />
+                <h2 className="text-2xl font-bold mb-2">المحتوى محمي</h2>
+                <p className="text-slate-400 mb-6 max-w-md">للوصول إلى الفيديوهات والاختبارات والمناقشات، يرجى الاشتراك في هذا الكورس.</p>
+                <button onClick={handleSubscribe} className="bg-blue-600 hover:bg-blue-700 text-white px-8 py-3 rounded-full font-bold transition transform hover:scale-105 shadow-lg shadow-blue-900/50">
+                  الاشتراك الآن مجاناً
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Details Tabs */}
+          <div className="mt-6 bg-white rounded-2xl p-6 shadow-sm">
+            <h3 className="font-bold text-lg mb-4 text-gray-800 border-b pb-2">المناقشات</h3>
+            <div className="space-y-4 mb-4 max-h-60 overflow-y-auto">
+              {comments.map(c => (
+                <div key={c.id} className="flex gap-3 items-start">
+                  <div className="h-8 w-8 rounded-full bg-gray-100 flex items-center justify-center font-bold text-xs text-gray-600">{c.userName[0]}</div>
+                  <div className="bg-gray-50 p-3 rounded-2xl rounded-tr-none flex-1">
+                    <p className="text-xs font-bold text-gray-700 mb-1">{c.userName}</p>
+                    <p className="text-sm text-gray-600">{c.text}</p>
+                  </div>
+                </div>
+              ))}
+              {comments.length === 0 && <p className="text-gray-400 text-sm">لا يوجد تعليقات بعد. كن أول من يسأل!</p>}
+            </div>
+            {isSubscribed && (
+              <div className="flex gap-2">
+                <input 
+                  className="flex-1 border bg-gray-50 rounded-full px-4 text-sm focus:border-blue-500 outline-none" 
+                  placeholder="اكتب سؤالك هنا..."
+                  value={newComment}
+                  onChange={e => setNewComment(e.target.value)}
+                  onKeyDown={e => e.key === 'Enter' && handleComment()}
+                />
+                <button onClick={handleComment} className="p-2 bg-blue-600 text-white rounded-full hover:bg-blue-700">
+                  <Send size={18} />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Sidebar (Lessons) */}
+        <div className="w-full lg:w-80 flex-shrink-0 bg-white rounded-2xl shadow-sm border flex flex-col h-full overflow-hidden">
+          <div className="p-4 border-b bg-gray-50">
+            <h3 className="font-bold text-gray-700">محتوى الكورس</h3>
+            <div className="mt-2 flex items-center gap-2 text-xs text-gray-500">
+               <div className="flex-1 h-2 bg-gray-200 rounded-full overflow-hidden">
+                 <div 
+                   className="h-full bg-green-500 transition-all duration-500" 
+                   style={{width: `${userProfile.subscriptions?.[course.id]?.progress || 0}%`}}
+                 />
+               </div>
+               <span>{userProfile.subscriptions?.[course.id]?.progress || 0}%</span>
+            </div>
+          </div>
+          <div className="flex-1 overflow-y-auto p-2 space-y-1">
+            {course.lessons?.map((l, i) => {
+              const completed = userProfile.subscriptions?.[course.id]?.completed?.includes(l.title);
+              const isActive = activeLesson?.title === l.title;
+              
+              return (
+                <button 
+                  key={i}
+                  disabled={!isSubscribed}
+                  onClick={() => setActiveLesson(l)}
+                  className={`w-full flex items-center gap-3 p-3 rounded-xl transition text-right ${
+                    isActive ? 'bg-blue-50 border-blue-200 ring-1 ring-blue-200' : 'hover:bg-gray-50 border-transparent'
+                  } border`}
+                >
+                  <div className={`h-6 w-6 rounded-full flex items-center justify-center text-xs font-bold border ${
+                    completed ? 'bg-green-500 border-green-500 text-white' : 
+                    isActive ? 'bg-blue-600 border-blue-600 text-white' : 'border-gray-300 text-gray-400'
+                  }`}>
+                    {completed ? <CheckCircle size={14}/> : i+1}
+                  </div>
+                  <div className="flex-1 overflow-hidden">
+                    <p className={`text-sm font-bold truncate ${isActive ? 'text-blue-800' : 'text-gray-700'}`}>{l.title}</p>
+                    <p className="text-[10px] text-gray-400 flex items-center gap-1">
+                      <FileVideo size={10}/> فيديو
+                    </p>
+                  </div>
+                  {isActive && <div className="w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse"/>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// 9. المشغل الآمن (Secure Player with YouTube Support)
+function SecurePlayer({ user, url, title, onComplete }) {
+  const [blur, setBlur] = useState(false);
+  
+  // استخراج معرف اليوتيوب
+  const getYoutubeId = (url) => {
+    const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|&v=)([^#&?]*).*/;
+    const match = url?.match(regExp);
+    return (match && match[2].length === 11) ? match[2] : null;
+  };
+
+  const ytId = getYoutubeId(url);
+
+  useEffect(() => {
+    // نظام الحماية: Blur عند فقدان التركيز
+    const onBlur = () => setBlur(true);
+    const onFocus = () => setBlur(false);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, []);
+
+  return (
+    <div className="relative w-full h-full bg-black group">
+      {/* طبقة الحماية */}
+      {blur && (
+        <div className="absolute inset-0 z-50 bg-black/90 backdrop-blur flex flex-col items-center justify-center text-white">
+          <AlertTriangle size={48} className="text-amber-500 mb-4 animate-bounce" />
+          <p className="font-bold text-xl">توقف العرض لأسباب أمنية</p>
+          <p className="text-sm text-gray-400 mt-2">يرجى العودة للصفحة لاستكمال المشاهدة</p>
+        </div>
+      )}
+
+      {/* العلامة المائية المتحركة */}
+      <div className="absolute top-4 right-4 z-40 opacity-20 pointer-events-none animate-pulse hidden md:block">
+        <p className="text-white text-xs font-mono">{user.name} - {user.email}</p>
+      </div>
+
+      {ytId ? (
+        <iframe 
+          className="w-full h-full"
+          src={`https://www.youtube.com/embed/${ytId}?modestbranding=1&rel=0&controls=1`}
+          title="YouTube video player" 
+          frameBorder="0" 
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" 
+          allowFullScreen
+        ></iframe>
+      ) : (
+        <video className="w-full h-full" controls controlsList="nodownload" onEnded={onComplete}>
+          <source src={url} type="video/mp4" />
+          متصفحك لا يدعم الفيديو.
+        </video>
+      )}
+      
+      {/* زر إكمال يدوي إذا كان يوتيوب (لأننا لا نملك event listener مباشر في iframe بسهولة) */}
+      {ytId && (
+        <div className="absolute bottom-4 left-4 z-40 opacity-0 group-hover:opacity-100 transition">
+          <button onClick={onComplete} className="bg-green-600 text-white px-4 py-2 rounded-lg text-xs font-bold shadow-lg hover:bg-green-700">
+            تعليم كمكتمل ✅
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
